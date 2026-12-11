@@ -40,6 +40,7 @@ import hudson.util.ListBoxModel;
 import io.jenkins.lib.support_log_formatter.SupportLogFormatter;
 import java.io.IOException;
 import java.io.Serializable;
+import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -54,6 +55,7 @@ import java.util.logging.ConsoleHandler;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogManager;
+import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import jenkins.model.GlobalConfiguration;
 import jenkins.model.Jenkins;
@@ -223,7 +225,7 @@ import org.kohsuke.stapler.StaplerRequest2;
 
         @Override public Void call() {
             if (handler == null) {
-                handler = new ConsoleHandler();
+                handler = new DeduplicatingConsoleHandler();
                 handler.setFormatter(new SupportLogFormatter());
             }
             if (oldLevels == null) {
@@ -244,13 +246,56 @@ import org.kohsuke.stapler.StaplerRequest2;
                     finest = level;
                 }
                 var logger = Logger.getLogger(target.name);
-                oldLevels.put(logger, logger.getLevel());
+                oldLevels.putIfAbsent(logger, logger.getLevel());
                 logger.setLevel(level);
                 logger.addHandler(handler);
                 logger.fine(() -> "Registered logger on " + target.name + "@" + level);
             }
             handler.setLevel(finest);
             return null;
+        }
+
+        private static final class DeduplicatingConsoleHandler extends ConsoleHandler {
+
+            private final ThreadLocal<WeakReference<LogRecord>> lastPublished = new ThreadLocal<>();
+
+            @Override public void publish(LogRecord record) {
+                if (!isLoggable(record) || isAlreadyPublished(record) || hasOtherConsoleHandler(record)) {
+                    return;
+                }
+                lastPublished.set(new WeakReference<>(record));
+                super.publish(record);
+            }
+
+            private boolean isAlreadyPublished(LogRecord record) {
+                WeakReference<LogRecord> ref = lastPublished.get();
+                return ref != null && ref.get() == record;
+            }
+
+            private boolean hasOtherConsoleHandler(LogRecord record) {
+                for (Logger current = findLogger(record.getLoggerName()); current != null; current = current.getUseParentHandlers() ? current.getParent() : null) {
+                    for (Handler other : current.getHandlers()) {
+                        if (other != this && other instanceof ConsoleHandler && other.isLoggable(record)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            private static Logger findLogger(String loggerName) {
+                LogManager manager = LogManager.getLogManager();
+                for (String candidate = loggerName; candidate != null; ) {
+                    Logger existing = manager.getLogger(candidate);
+                    if (existing != null) {
+                        return existing;
+                    }
+                    int dot = candidate.lastIndexOf('.');
+                    candidate = dot > 0 ? candidate.substring(0, dot) : (candidate.isEmpty() ? null : "");
+                }
+                return Logger.getLogger("");
+            }
+
         }
 
     }

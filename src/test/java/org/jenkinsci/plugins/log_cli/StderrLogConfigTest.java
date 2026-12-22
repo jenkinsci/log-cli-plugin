@@ -102,6 +102,7 @@ class StderrLogConfigTest {
             verifyEmissionWhenRootThresholdIsHigher(config);
             verifyNestedTargetsAndParentHandlers(config);
             verifyEmissionWhenParentPropagationIsDisabled(config);
+            verifyUnregisteredLoggerLookupFallback(config);
         } finally {
             testRootConsoleHandler.setLevel(Level.INFO);
             config.setTargets(null);
@@ -194,6 +195,56 @@ class StderrLogConfigTest {
         } finally {
             logger.setUseParentHandlers(previous);
         }
+    }
+
+    private void verifyUnregisteredLoggerLookupFallback(StderrLogConfig config) {
+        String loggerName = "org.jenkinsci.plugins.log_cli.test.unregisteredLookup";
+        Logger logger = Logger.getLogger(loggerName);
+        config.setTargets(List.of(new StderrLogConfig.Target(loggerName, "FINE")));
+
+        Handler deduplicatingHandler = null;
+        for (Handler h : logger.getHandlers()) {
+            if (h.getClass().getName().contains("DeduplicatingConsoleHandler")) {
+                deduplicatingHandler = h;
+                break;
+            }
+        }
+        assertTrue(deduplicatingHandler != null, "Expected DeduplicatingConsoleHandler to be attached");
+
+        ByteArrayOutputStream captured = startCapture(Level.INFO);
+        LogRecord nullLoggerRecord = new LogRecord(Level.INFO, "null-logger-175");
+        deduplicatingHandler.publish(nullLoggerRecord);
+
+        LogRecord emptyLoggerRecord = new LogRecord(Level.FINE, "empty-logger-fine-175");
+        emptyLoggerRecord.setLoggerName("");
+        deduplicatingHandler.publish(emptyLoggerRecord);
+
+        LogRecord unregisteredHierarchyRecord = new LogRecord(Level.INFO, "unregistered-dotted-175");
+        unregisteredHierarchyRecord.setLoggerName("unregisteredTop175.unregisteredLeaf175");
+        deduplicatingHandler.publish(unregisteredHierarchyRecord);
+
+        String parentName = "org.jenkinsci.plugins.log_cli.test.parentLookup175";
+        Logger parentLogger = Logger.getLogger(parentName);
+        boolean previousParentProp = parentLogger.getUseParentHandlers();
+        ConsoleHandler parentConsole = new ConsoleHandler();
+        parentConsole.setLevel(Level.FINE);
+        parentLogger.setUseParentHandlers(false);
+        parentLogger.addHandler(parentConsole);
+        try {
+            LogRecord childOfRegisteredParent = new LogRecord(Level.FINE, "registered-parent-fine-175");
+            childOfRegisteredParent.setLoggerName(parentName + ".unregisteredChild");
+            deduplicatingHandler.publish(childOfRegisteredParent);
+        } finally {
+            parentLogger.removeHandler(parentConsole);
+            parentLogger.setUseParentHandlers(previousParentProp);
+            parentConsole.close();
+        }
+
+        String stderr = captured.toString(StandardCharsets.UTF_8);
+        assertEquals(0, countOccurrences(stderr, "null-logger-175"), stderr);
+        assertEquals(1, countOccurrences(stderr, "empty-logger-fine-175"), stderr);
+        assertEquals(0, countOccurrences(stderr, "unregistered-dotted-175"), stderr);
+        assertEquals(0, countOccurrences(stderr, "registered-parent-fine-175"), stderr);
     }
 
     private static ByteArrayOutputStream startCapture(Level rootLevel) {

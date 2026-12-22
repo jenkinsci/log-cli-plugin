@@ -284,14 +284,16 @@ import org.kohsuke.stapler.StaplerRequest2;
             }
 
             private static Logger findLogger(String loggerName) {
-                LogManager manager = LogManager.getLogManager();
-                for (String candidate = loggerName; candidate != null; ) {
-                    Logger existing = manager.getLogger(candidate);
-                    if (existing != null) {
-                        return existing;
+                if (loggerName != null) {
+                    LogManager manager = LogManager.getLogManager();
+                    for (String candidate = loggerName; !candidate.isEmpty(); ) {
+                        Logger existing = manager.getLogger(candidate);
+                        if (existing != null) {
+                            return existing;
+                        }
+                        int dot = candidate.lastIndexOf('.');
+                        candidate = dot > 0 ? candidate.substring(0, dot) : "";
                     }
-                    int dot = candidate.lastIndexOf('.');
-                    candidate = dot > 0 ? candidate.substring(0, dot) : (candidate.isEmpty() ? null : "");
                 }
                 return Logger.getLogger("");
             }
